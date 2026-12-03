@@ -55,8 +55,9 @@ def window_for(report_day, day_start_hour, tz):
     return start.timestamp(), end.timestamp()
 
 
-def room_stats(store, site, room, t0, t1, gaps):
-    """Online intervals for one room inside [t0, t1), minus watchdog downtime."""
+def online_intervals(store, site, room, t0, t1):
+    """Raw online (start, end) spans for one room inside [t0, t1).
+    Returns (intervals, online_at_end)."""
     baseline = store.last_event(site, room, before=t0)
     state = bool(baseline['online']) if baseline else False
 
@@ -69,7 +70,12 @@ def room_stats(store, site, room, t0, t1, gaps):
         cursor = ev['ts']
     if state and t1 > cursor:
         intervals.append((cursor, t1))
+    return intervals, state
 
+
+def room_stats(store, site, room, t0, t1, gaps):
+    """Online intervals for one room inside [t0, t1), minus watchdog downtime."""
+    intervals, state = online_intervals(store, site, room, t0, t1)
     measured = subtract(intervals, gaps)
     return {
         'site': site,

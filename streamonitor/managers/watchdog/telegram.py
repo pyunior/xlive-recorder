@@ -51,7 +51,12 @@ class TelegramNotifier:
 
     def __init__(self, token, chat_id, min_interval=3.5, max_retries=4, enabled=True):
         self.token = (token or "").strip()
-        self.chat_id = str(chat_id or "").strip()
+        # One or several destinations, comma separated: a private chat is a
+        # positive id, a group a negative one. Each destination is queued
+        # separately so a group the bot was kicked from cannot stop delivery
+        # to the rest.
+        self.chat_ids = [c.strip() for c in
+                         str(chat_id or "").replace(";", ",").split(",") if c.strip()]
         self.min_interval = min_interval
         self.max_retries = max_retries
         self.enabled = enabled
@@ -65,7 +70,7 @@ class TelegramNotifier:
 
     @property
     def configured(self):
-        return bool(self.token and self.chat_id)
+        return bool(self.token and self.chat_ids)
 
     def start(self):
         if self._thread is not None:
@@ -87,39 +92,43 @@ class TelegramNotifier:
                 self._warned = True
             return False
         for chunk in split_message(text):
-            self.queue.put(chunk)
+            for chat in self.chat_ids:
+                self.queue.put((chat, chunk))
         return True
 
     def send_now(self, text):
         """Send synchronously. Returns (ok, detail); used by the test command."""
         if not self.configured:
             return False, "Telegram not configured (STRMNTR_TG_TOKEN / STRMNTR_TG_CHAT_ID)"
-        ok = True
-        detail = "sent"
+        fallos = []
         for chunk in split_message(text):
-            ok, detail = self._deliver(chunk)
-            if not ok:
-                break
-        return ok, detail
+            for chat in self.chat_ids:
+                ok, detail = self._deliver(chat, chunk)
+                if not ok:
+                    fallos.append(f"{chat}: {detail}")
+        if fallos:
+            return False, "; ".join(fallos)
+        return True, f"enviado a {len(self.chat_ids)} destino(s)"
 
     def _run(self):
         while not self._stop.is_set():
             try:
-                chunk = self.queue.get(timeout=1)
+                chat, chunk = self.queue.get(timeout=1)
             except queue.Empty:
                 continue
             wait = self.min_interval - (time.time() - self._last_sent)
             if wait > 0:
                 self._stop.wait(wait)
-            ok, detail = self._deliver(chunk)
+            ok, detail = self._deliver(chat, chunk)
             if not ok:
-                self.logger.error(f"Dropping Telegram message after retries: {detail}")
+                self.logger.error(
+                    f"Mensaje descartado tras los reintentos (destino {chat}): {detail}")
             self.queue.task_done()
 
-    def _deliver(self, text):
+    def _deliver(self, chat, text):
         url = API.format(token=self.token)
         payload = {
-            "chat_id": self.chat_id,
+            "chat_id": chat,
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
