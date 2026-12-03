@@ -84,6 +84,9 @@ class WatchdogManager(Thread):
         self.weekly_min_seconds = int(parameters.WATCHDOG_WEEKLY_MIN_HOURS * 3600)
         self.monday_enabled = parameters.WATCHDOG_MONDAY
         self.monday_hour = parameters.WATCHDOG_MONDAY_HOUR
+        self.weekly_bonus_days = parameters.WATCHDOG_WEEKLY_BONUS_DAYS
+        self.weekly_avg_seconds = int(parameters.WATCHDOG_WEEKLY_AVG_HOURS * 3600)
+        self.max_recover_days = parameters.WATCHDOG_MAX_RECOVER_DAYS
 
         self.online_statuses = self._parse_statuses(parameters.WATCHDOG_ONLINE_STATUSES)
 
@@ -440,7 +443,8 @@ class WatchdogManager(Thread):
             text, t0, t1, coverage = build_calendar_week_report(
                 self.store, self._active_rooms(), monday_local, self.tz,
                 self.weekly_required_days, self.weekly_min_seconds,
-                HEARTBEAT_GAP_THRESHOLD)
+                HEARTBEAT_GAP_THRESHOLD, self.weekly_bonus_days,
+                self.weekly_avg_seconds)
         except Exception as e:
             self.logger.exception(e)
             return f"Error generando el resumen del lunes: {e}"
@@ -474,7 +478,7 @@ class WatchdogManager(Thread):
             text, t0, t1, coverage = build_weekly_report(
                 self.store, self._active_rooms(), shift, end_local, self.tz,
                 self.weekly_required_days, self.weekly_min_seconds,
-                HEARTBEAT_GAP_THRESHOLD)
+                HEARTBEAT_GAP_THRESHOLD, self.max_recover_days)
         except Exception as e:
             self.logger.exception(e)
             return f"Error generando el resumen semanal: {e}"

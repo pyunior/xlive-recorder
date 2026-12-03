@@ -130,7 +130,8 @@ def _room_label(room, url):
 
 
 def build_weekly_report(store, rooms, shift, end_local, tz,
-                        required_days, min_seconds, gap_threshold):
+                        required_days, min_seconds, gap_threshold,
+                        max_recover=1):
     """rooms: list of (site, room, siteslug, url). Returns
     (text, t0, t1, coverage) like the daily report builder."""
     t1 = end_local.timestamp()
@@ -183,29 +184,27 @@ def build_weekly_report(store, rooms, shift, end_local, tz,
     if not mine and not unknown:
         lines.append("<i>Ninguna sala clasificada en este turno.</i>")
 
+    # Only the rooms that owe days: this report exists to arrange recovery,
+    # and the ones already complying need no action. The worked days are not
+    # listed either, just the count -- naming them made it long and harder to
+    # read than the number it is actually about.
     if owing:
-        lines.append(f"⚠️ <b>DEBEN RECUPERAR</b> (menos de {required_days} dias trabajados):")
+        lines.append(f"⚠️ <b>DEBEN RECUPERAR</b> (menos de {required_days} dias):")
         for s in owing:
-            dias = ", ".join(DAYS_ES[d.weekday()] for d, _ in s['worked']) or "ninguno"
+            # Only Sunday is free, so asking for more than one day back is not
+            # something the week can absorb.
+            recuperar = min(required_days - s['days'], max_recover)
             promedio = (f" · promedio {fmt_duration(s['avg'])}/dia" if s['worked'] else "")
             lines.append(f"• {_room_label(s['room'], s['url'])} — <b>{s['days']} de "
-                         f"{required_days}</b> ({dias}) · {fmt_duration(s['seconds'])}"
-                         f"{promedio} · debe recuperar {required_days - s['days']} dia(s)")
+                         f"{required_days} dias</b> · {fmt_duration(s['seconds'])}"
+                         f"{promedio} · recupera <b>{recuperar} dia</b>")
             nota = _short_note(s, min_seconds)
             if nota:
                 lines.append(nota)
         lines.append("")
-
-    if ok:
-        lines.append(f"✅ Cumplen ({required_days}+ dias):")
-        for s in ok:
-            dias = ", ".join(DAYS_ES[d.weekday()] for d, _ in s['worked'])
-            lines.append(f"• {_room_label(s['room'], s['url'])} — {s['days']} dias "
-                         f"({dias}) · {fmt_duration(s['seconds'])} · "
-                         f"promedio {fmt_duration(s['avg'])}/dia")
-            nota = _short_note(s, min_seconds)
-            if nota:
-                lines.append(nota)
+    else:
+        lines.append(f"✅ Ninguna sala debe recuperar: todas llegan a "
+                     f"{required_days} dias.")
         lines.append("")
 
     if unknown:
@@ -216,7 +215,8 @@ def build_weekly_report(store, rooms, shift, end_local, tz,
                      f"{CLASSIFY_LOOKBACK_DAYS} dias, fuera de este informe")
         lines.append("")
 
-    lines.append(f"Salas del turno: {len(mine)} · en falta: <b>{len(owing)}</b>")
+    lines.append(f"Salas del turno: {len(mine)} · cumplen: {len(ok)} · "
+                 f"deben recuperar: <b>{len(owing)}</b>")
     if downtime > 3600:
         lines.append(f"⚠️ Monitoreo caido {fmt_duration(downtime)} esta semana; "
                      "ese tiempo se descuenta y no cuenta contra las salas.")
@@ -241,7 +241,8 @@ def calendar_week_blocks(monday_local, n=7):
 
 
 def build_calendar_week_report(store, rooms, monday_local, tz,
-                               required_days, min_seconds, gap_threshold):
+                               required_days, min_seconds, gap_threshold,
+                               bonus_days=5, avg_seconds=6 * 3600):
     """Monday recap of the previous calendar week, Monday 00:00 to Sunday 24:00.
 
     No shift split: this is every room's attendance for the week, with the
@@ -275,6 +276,7 @@ def build_calendar_week_report(store, rooms, monday_local, tz,
 
     stats.sort(key=lambda s: (-s['days'], -s['avg']))
     cumplen = [s for s in stats if s['days'] >= required_days]
+    con_bonus = [s for s in stats if s['days'] >= bonus_days]
     total_dias = sum(s['days'] for s in stats)
     total_secs = sum(s['seconds'] for s in stats)
 
@@ -286,24 +288,44 @@ def build_calendar_week_report(store, rooms, monday_local, tz,
         "",
     ]
 
+    def _fila(s):
+        promedio = (f"promedio <b>{fmt_duration(s['avg'])}</b>/dia" if s['worked']
+                    else "sin dias validos")
+        # Days are counted, not named: with every room listed, spelling out the
+        # weekdays buried the two numbers this report is about.
+        out = [f"   • {_room_label(s['room'], s['url'])} — {s['days']} dia(s) · "
+               f"{fmt_duration(s['seconds'])} total · {promedio}"]
+        nota = _short_note(s, min_seconds)
+        if nota:
+            out.append("     " + nota.strip())
+        return out
+
+    def _bloque(titulo, grupo):
+        if not grupo:
+            return
+        lines.append(titulo)
+        altos = [s for s in grupo if s['avg'] >= avg_seconds]
+        bajos = [s for s in grupo if s['avg'] < avg_seconds]
+        corte = fmt_duration(avg_seconds)
+        for sub, etiqueta in ((altos, f"promedio ≥{corte}"), (bajos, f"promedio &lt;{corte}")):
+            if not sub:
+                continue
+            lines.append(f"  <i>{etiqueta}</i>")
+            for s in sub:
+                lines.extend(_fila(s))
+        lines.append("")
+
     if not stats:
         lines.append("<i>Ninguna sala transmitio en la semana.</i>")
     else:
-        for s in stats:
-            marca = "✅" if s['days'] >= required_days else "⚠️"
-            dias = ", ".join(DAYS_ES[d.weekday()] for d, _ in s['worked']) or "ninguno"
-            promedio = (f"promedio {fmt_duration(s['avg'])}/dia" if s['worked']
-                        else "sin dias validos")
-            lines.append(f"{marca} {_room_label(s['room'], s['url'])} — "
-                         f"<b>{s['days']} dia(s)</b> ({dias}) · "
-                         f"{fmt_duration(s['seconds'])} total · {promedio}")
-            nota = _short_note(s, min_seconds)
-            if nota:
-                lines.append(nota)
-        lines.append("")
+        _bloque(f"✅ <b>{bonus_days} dias o mas</b> — con 5% adicional",
+                [s for s in stats if s['days'] >= bonus_days])
+        _bloque(f"⚠️ <b>Menos de {bonus_days} dias</b> — sin el 5% adicional",
+                [s for s in stats if s['days'] < bonus_days])
         lines.append(f"Σ {len(stats)} sala(s) activas · {total_dias} dia(s) trabajados · "
                      f"{fmt_duration(total_secs)} en total")
-        lines.append(f"✅ Cumplen los {required_days} dias: <b>{len(cumplen)}</b> de {len(stats)}")
+        lines.append(f"✅ Con 5% adicional ({bonus_days}+ dias): <b>{len(con_bonus)}</b> "
+                     f"de {len(stats)} · llegan a {required_days} dias: {len(cumplen)}")
 
     if silent:
         lines.append(f"❔ {silent} sala(s) sin transmision en la semana, fuera del informe")

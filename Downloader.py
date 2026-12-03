@@ -1,3 +1,4 @@
+import logging
 import os
 import sys
 import streamonitor.config as config
@@ -96,5 +97,11 @@ def main():
         watchdog.stop()
     clean_exit()  # stops every bot and waits for each recording to be finalized
     print('Shutdown complete.', flush=True)
+
+    # Salir sin pasar por el apagado normal del interprete: ver el comentario
+    # equivalente en el servidor de produccion. El contexto de ZMQ y algun
+    # hilo suelto pueden bloquear la salida hasta que systemd mate el proceso.
+    logging.shutdown()
+    os._exit(0)
 
 main()

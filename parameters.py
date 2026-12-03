@@ -195,3 +195,13 @@ ENABLED_SITES = env.str("STRMNTR_ENABLED_SITES", "")
 # cada sala. Sin separar turnos: es el cierre de la semana completa.
 WATCHDOG_MONDAY = env.bool("STRMNTR_WD_MONDAY", True)
 WATCHDOG_MONDAY_HOUR = env.int("STRMNTR_WD_MONDAY_HOUR", 9)
+
+# Umbrales del informe de la semana natural (lunes). Con 5 o mas dias
+# trabajados la sala accede al 5% adicional; por debajo, no. Y se separan
+# segun el promedio diario de los dias que contaron.
+WATCHDOG_WEEKLY_BONUS_DAYS = env.int("STRMNTR_WD_BONUS_DAYS", 5)
+WATCHDOG_WEEKLY_AVG_HOURS = env.float("STRMNTR_WD_AVG_HOURS", 6.0)
+
+# Tope de dias a recuperar que se pide en el informe del viernes: en la semana
+# solo queda el domingo libre, asi que pedir mas de uno no es realizable.
+WATCHDOG_MAX_RECOVER_DAYS = env.int("STRMNTR_WD_MAX_RECOVER", 1)
