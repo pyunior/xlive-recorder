@@ -11,6 +11,8 @@ from streamonitor.managers.watchdog.report import (
     build_report, fmt_datetime, fmt_duration, window_for)
 from streamonitor.managers.watchdog.storage import WatchdogStore
 from streamonitor.managers.watchdog.telegram import TelegramNotifier, html_escape
+from streamonitor.managers.watchdog.weekly import (
+    DAY_SHIFT, NIGHT_SHIFT, build_calendar_week_report, build_weekly_report)
 
 try:
     from zoneinfo import ZoneInfo
@@ -70,6 +72,19 @@ class WatchdogManager(Thread):
         self.alert_on_start = parameters.WATCHDOG_ALERT_ON_START
         self.startup_grace = parameters.WATCHDOG_STARTUP_GRACE
 
+        self.weekly_enabled = parameters.WATCHDOG_WEEKLY
+        self.weekly_end_hour = {
+            DAY_SHIFT: parameters.WATCHDOG_WEEKLY_DAY_END_HOUR,
+            NIGHT_SHIFT: parameters.WATCHDOG_WEEKLY_NIGHT_END_HOUR,
+        }
+        # The day shift's week closes on Friday, the night shift's on
+        # Saturday morning (the night that started Friday).
+        self.weekly_weekday = {DAY_SHIFT: 4, NIGHT_SHIFT: 5}
+        self.weekly_required_days = parameters.WATCHDOG_WEEKLY_REQUIRED_DAYS
+        self.weekly_min_seconds = int(parameters.WATCHDOG_WEEKLY_MIN_HOURS * 3600)
+        self.monday_enabled = parameters.WATCHDOG_MONDAY
+        self.monday_hour = parameters.WATCHDOG_MONDAY_HOUR
+
         self.online_statuses = self._parse_statuses(parameters.WATCHDOG_ONLINE_STATUSES)
 
         self.store = WatchdogStore(parameters.WATCHDOG_DB)
@@ -119,6 +134,12 @@ class WatchdogManager(Thread):
     def _rooms(self):
         return [(b.site, b.username, b.siteslug, getattr(b, 'url', None))
                 for b in list(self.streamers)]
+
+    def _active_rooms(self):
+        """Only rooms still being recorded. A retired room (running: false)
+        must not show up in the weekly summary as owing days."""
+        return [(b.site, b.username, b.siteslug, getattr(b, 'url', None))
+                for b in list(self.streamers) if getattr(b, 'running', True)]
 
     # -- lifecycle ------------------------------------------------------
 
@@ -215,6 +236,8 @@ class WatchdogManager(Thread):
             self._last_heartbeat = now
 
         self._maybe_report(now)
+        self._maybe_weekly(now)
+        self._maybe_monday(now)
         self._maybe_prune(now)
 
     def _evaluate(self, bot, st, now):
@@ -352,6 +375,125 @@ class WatchdogManager(Thread):
             self.store.set_meta('last_report_day', day)
         self.logger.info(
             f"Resumen {window} (cobertura {coverage * 100:.0f}%) "
+            f"{'enviado a Telegram' if sent else 'generado (Telegram no configurado)'}")
+        return text
+
+    # -- weekly per-shift summary ----------------------------------------
+
+    def _weekly_end_for(self, shift, now):
+        """The most recent week close for `shift` at or before `now`:
+        Friday at 17:00 for the day shift, Saturday at 08:00 for the night
+        shift (hours configurable). Returns an aware local datetime."""
+        local = datetime.fromtimestamp(now, self.tz)
+        end = local.replace(hour=self.weekly_end_hour[shift],
+                            minute=0, second=0, microsecond=0)
+        end -= timedelta(days=(end.weekday() - self.weekly_weekday[shift]) % 7)
+        if end > local:
+            end -= timedelta(days=7)
+        return end
+
+    def _maybe_weekly(self, now):
+        if not self.weekly_enabled:
+            return
+        local = datetime.fromtimestamp(now, self.tz)
+        for shift in (DAY_SHIFT, NIGHT_SHIFT):
+            end = self._weekly_end_for(shift, now)
+            # Catch up a report missed over a restart, but at most a day
+            # late: a mid-week resend would confuse more than help.
+            if local - end > timedelta(hours=24):
+                continue
+            if self.store.get_meta(f'last_weekly_{shift}') != end.date().isoformat():
+                self.send_weekly(shift, end, skip_if_blind=True)
+
+    def _monday_start_for(self, now):
+        """Monday 00:00 of the week the Monday recap should cover: the week
+        that closed, not the one in progress. Returns an aware datetime."""
+        local = datetime.fromtimestamp(now, self.tz)
+        trigger = local.replace(hour=self.monday_hour, minute=0,
+                                second=0, microsecond=0)
+        trigger -= timedelta(days=trigger.weekday())      # Monday of this week
+        if trigger > local:
+            trigger -= timedelta(days=7)
+        # The report covers the previous week, so back up one more.
+        return (trigger - timedelta(days=7)).replace(hour=0)
+
+    def _maybe_monday(self, now):
+        if not self.monday_enabled:
+            return
+        local = datetime.fromtimestamp(now, self.tz)
+        trigger = local.replace(hour=self.monday_hour, minute=0,
+                                second=0, microsecond=0)
+        trigger -= timedelta(days=trigger.weekday())
+        if trigger > local:
+            return
+        # Catch up after a restart, but at most a day late.
+        if local - trigger > timedelta(hours=24):
+            return
+        if self.store.get_meta('last_monday_report') != trigger.date().isoformat():
+            self.send_monday(skip_if_blind=True)
+
+    def send_monday(self, monday_local=None, mark=True, skip_if_blind=False):
+        """Build and send the Monday recap of the week that just closed."""
+        if monday_local is None:
+            monday_local = self._monday_start_for(time.time())
+        try:
+            text, t0, t1, coverage = build_calendar_week_report(
+                self.store, self._active_rooms(), monday_local, self.tz,
+                self.weekly_required_days, self.weekly_min_seconds,
+                HEARTBEAT_GAP_THRESHOLD)
+        except Exception as e:
+            self.logger.exception(e)
+            return f"Error generando el resumen del lunes: {e}"
+
+        window = f"{fmt_datetime(t0, self.tz)} → {fmt_datetime(t1, self.tz)}"
+        marca = (monday_local + timedelta(days=7)).date().isoformat()
+        if skip_if_blind and coverage < 0.02:
+            if mark:
+                self.store.set_meta('last_monday_report', marca)
+            self.logger.info(f"Resumen del lunes {window} omitido: "
+                             f"sin datos (cobertura {coverage * 100:.0f}%)")
+            return "Sin datos en la semana, resumen del lunes omitido"
+
+        sent = self.telegram.send(text)
+        if mark:
+            self.store.set_meta('last_monday_report', marca)
+        self.logger.info(
+            f"Resumen del lunes {window} (cobertura {coverage * 100:.0f}%) "
+            f"{'enviado a Telegram' if sent else 'generado (Telegram no configurado)'}")
+        return text
+
+    def send_weekly(self, shift, end_local=None, mark=True, skip_if_blind=False):
+        """Build and send the weekly attendance summary for one shift.
+        `end_local`: aware datetime where the week closes; defaults to the
+        most recent close for that shift."""
+        if shift not in (DAY_SHIFT, NIGHT_SHIFT):
+            return f"Turno desconocido '{shift}': usa '{DAY_SHIFT}' o '{NIGHT_SHIFT}'"
+        if end_local is None:
+            end_local = self._weekly_end_for(shift, time.time())
+        try:
+            text, t0, t1, coverage = build_weekly_report(
+                self.store, self._active_rooms(), shift, end_local, self.tz,
+                self.weekly_required_days, self.weekly_min_seconds,
+                HEARTBEAT_GAP_THRESHOLD)
+        except Exception as e:
+            self.logger.exception(e)
+            return f"Error generando el resumen semanal: {e}"
+
+        window = f"{fmt_datetime(t0, self.tz)} → {fmt_datetime(t1, self.tz)}"
+        if skip_if_blind and coverage < 0.02:
+            # The watchdog was down for essentially the whole week: a report
+            # full of zeroes would read as "nobody worked".
+            if mark:
+                self.store.set_meta(f'last_weekly_{shift}', end_local.date().isoformat())
+            self.logger.info(f"Resumen semanal ({shift}) {window} omitido: "
+                             f"sin datos (cobertura {coverage * 100:.0f}%)")
+            return "Sin datos en la semana, resumen semanal omitido"
+
+        sent = self.telegram.send(text)
+        if mark:
+            self.store.set_meta(f'last_weekly_{shift}', end_local.date().isoformat())
+        self.logger.info(
+            f"Resumen semanal ({shift}) {window} (cobertura {coverage * 100:.0f}%) "
             f"{'enviado a Telegram' if sent else 'generado (Telegram no configurado)'}")
         return text
 

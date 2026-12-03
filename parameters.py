@@ -148,6 +148,19 @@ WATCHDOG_REPORT_HOUR = env.int("STRMNTR_WD_REPORT_HOUR", 15)
 WATCHDOG_REPORT_MINUTE = env.int("STRMNTR_WD_REPORT_MINUTE", 0)
 WATCHDOG_DAY_START_HOUR = env.int("STRMNTR_WD_DAY_START_HOUR", 6)
 
+# Weekly per-shift summary. The day shift's week closes Friday at
+# WEEKLY_DAY_END (17:00) and the night shift's Saturday at WEEKLY_NIGHT_END
+# (08:00); at those moments a summary of the last 7 days goes out per shift.
+# A day counts as worked with at least WEEKLY_MIN_HOURS of airtime; rooms
+# with fewer than WEEKLY_REQUIRED_DAYS worked days are flagged as owing days
+# ("deben recuperar"). Shifts are inferred from where each room's airtime
+# falls (see managers/watchdog/weekly.py).
+WATCHDOG_WEEKLY = env.bool("STRMNTR_WD_WEEKLY", True)
+WATCHDOG_WEEKLY_DAY_END_HOUR = env.int("STRMNTR_WD_WEEKLY_DAY_END", 17)
+WATCHDOG_WEEKLY_NIGHT_END_HOUR = env.int("STRMNTR_WD_WEEKLY_NIGHT_END", 8)
+WATCHDOG_WEEKLY_REQUIRED_DAYS = env.int("STRMNTR_WD_WEEKLY_REQUIRED_DAYS", 4)
+WATCHDOG_WEEKLY_MIN_HOURS = env.float("STRMNTR_WD_WEEKLY_MIN_HOURS", 1.0)
+
 # Days of history kept in the event log.
 WATCHDOG_RETENTION_DAYS = env.int("STRMNTR_WD_RETENTION", 120)
 
@@ -176,3 +189,9 @@ MIN_FREE_DISK_GB = env.float("STRMNTR_MIN_FREE_GB", 0.0)
 # se salta las salas cuyo sitio no resuelve y el siguiente saveConfig() las
 # borraría del fichero para siempre.
 ENABLED_SITES = env.str("STRMNTR_ENABLED_SITES", "")
+
+# Resumen del lunes: recapitulación de la semana natural cerrada (lunes 00:00
+# a domingo 24:00), con los días trabajados y el promedio de horas por día de
+# cada sala. Sin separar turnos: es el cierre de la semana completa.
+WATCHDOG_MONDAY = env.bool("STRMNTR_WD_MONDAY", True)
+WATCHDOG_MONDAY_HOUR = env.int("STRMNTR_WD_MONDAY_HOUR", 9)

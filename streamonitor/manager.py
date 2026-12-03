@@ -215,6 +215,51 @@ class Manager(Thread):
         except ValueError:
             return "Invalid date, expected YYYY-MM-DD"
 
+    def do_wdweekly(self, streamer, username, site):
+        """Build and send the weekly per-shift attendance summary now.
+        Usage: wdweekly dia|noche [YYYY-MM-DD], where the date is the day the
+        week closes on (a Friday for 'dia', a Saturday for 'noche'); without
+        it, the most recent close. Sending this by hand does not consume the
+        scheduled one."""
+        watchdog = get_watchdog()
+        if not watchdog:
+            return "Watchdog is not running (STRMNTR_WATCHDOG=false?)"
+        shift = (username or "").strip().lower()
+        if not shift:
+            return "Uso: wdweekly dia|noche [YYYY-MM-DD]"
+        end_local = None
+        if site:
+            from datetime import datetime
+            try:
+                day = datetime.strptime(site, "%Y-%m-%d")
+            except ValueError:
+                return "Invalid date, expected YYYY-MM-DD"
+            hour = watchdog.weekly_end_hour.get(shift)
+            if hour is None:
+                return "Turno desconocido: usa 'dia' o 'noche'"
+            end_local = day.replace(hour=hour, tzinfo=watchdog.tz)
+        return watchdog.send_weekly(shift, end_local, mark=False)
+
+    def do_wdmonday(self, streamer, username, site):
+        """Build and send the Monday recap of the closed calendar week now.
+        Usage: wdmonday [YYYY-MM-DD], where the date is the Monday the week
+        starts on; without it, the week that just closed. Sending this by hand
+        does not consume the scheduled one."""
+        watchdog = get_watchdog()
+        if not watchdog:
+            return "Watchdog is not running (STRMNTR_WATCHDOG=false?)"
+        monday_local = None
+        if username:
+            from datetime import datetime, timedelta
+            try:
+                day = datetime.strptime(username, "%Y-%m-%d")
+            except ValueError:
+                return "Invalid date, expected YYYY-MM-DD (a Monday)"
+            day = day.replace(hour=0, tzinfo=watchdog.tz)
+            # Snap to that week's Monday so any date in the week works.
+            monday_local = day - timedelta(days=day.weekday())
+        return watchdog.send_monday(monday_local, mark=False)
+
     def do_wdtest(self, streamer, username, site):
         watchdog = get_watchdog()
         if not watchdog:
